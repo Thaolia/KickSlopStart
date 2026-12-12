@@ -36,7 +36,8 @@ mode A500 au cycle près), avec captures d'écran ou sortie série à l'appui.
 - **Workbench 1.3.3** démarre jusqu'au bureau : icônes de disque et de tiroirs, Shell, menus, Info, Duplicate/DiskCopy,
   Clean Up et Preferences fonctionnent.
 - **Logiciels testés** : SetPatch 1.38, Ed, SysInfo, Holiday Lemmings (jouable), Caesar, SimCity 1.2, The Secret of
-  Monkey Island (disquette 1), Scooby-Doo and Scrappy-Doo.
+  Monkey Island (disquette 1), Scooby-Doo and Scrappy-Doo, Defender of the Crown (disquette 1 : crédits, écran-titre
+  et demande de la disquette 2, dans sa version Workbench 1.2 comme dans sa version CLI).
 - **Action Replay MK III** (depuis la v0.2.61) : cartouche branchée, la ROM démarre normalement, le bouton de gel
   ouvre l'écran de la cartouche et `x` revient au programme gelé (testé sous Amiberry, avec et sans slow RAM).
 - **HRTMon v2.37** (le freezer intégré à Amiberry/WinUAE) : cartouche activée, la ROM démarre, la touche de gel

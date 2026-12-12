@@ -34,7 +34,8 @@ screenshots or serial output as evidence.
 - **Workbench 1.3.3** boots to its desktop: disk and drawer icons, Shell, menus, Info, Duplicate/DiskCopy, Clean Up
   and Preferences all work.
 - **Software tested**: SetPatch 1.38, Ed, SysInfo, Holiday Lemmings (playable), Caesar, SimCity 1.2, The Secret of Monkey
-  Island (disk 1), Scooby-Doo and Scrappy-Doo.
+  Island (disk 1), Scooby-Doo and Scrappy-Doo, Defender of the Crown (disk 1: credits, title screen and the request
+  for disk 2, from both its Workbench 1.2 and its CLI releases).
 - **Action Replay MK III** (since v0.2.61): with the cartridge plugged in, the ROM boots normally, the freeze button
   opens the cartridge screen, and `x` returns to the frozen program (tested under Amiberry, with and without slow
   RAM).
