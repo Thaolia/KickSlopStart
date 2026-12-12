@@ -562,7 +562,6 @@ INT2_BUSY    EQU $000007A0 ; byte: int2_dispatch serves the PORTS chain (read by
 TD_DMATASK   EQU $000007A2 ; trackdisk: long — task waiting for the end of a disk DMA (SIGF_SINGLE), 0: none
 TD_DMATMO    EQU $000007A6 ; trackdisk: word — frames left before giving up on this DMA (counted down at VBlank)
 TD_DMADONE   EQU $000007A8 ; trackdisk: byte — DSKBLK received for the current DMA
-TD_DSKINT    EQU $000007AA ; trackdisk: struct Interrupt (22 bytes, up to $7BF) of the DSKBLK vector (level 1)
 GP_PREV_JOY  EQU $00000688 ; word: previous JOY0DAT (delta base; primed at gp_install = current JOY0DAT, NOT 0)
 GP_PREV_BTN  EQU $0000068A ; byte: previous left button (edge-detect; 0=released 1=pressed)
 GP_PREV_RBTN EQU $0000068B ; byte: previous right button (same)

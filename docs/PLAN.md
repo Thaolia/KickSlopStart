@@ -37,8 +37,13 @@ ROM's picture), where the old ROM reproduced the issue's screenshot.
 Follow-up (2026-12-12): the other release's disk runs Workbench 1.2's `LoadWb`, which starts workbench.task at
 ROMTag+28 without a startup message (workbench-task-v34 §1.5); our Workbench always waited for that message, so the
 screen stayed empty. The ROMTag now has the three 1.3 entries and only the LoadWB 1.3.3 one waits; the disk shows its
-Defender1 icon. Open: that release's `Defender` program then waits forever on our ROM (signal 31, after loading),
-from the Workbench and from the CLI alike; under investigation.
+Defender1 icon. That release's `Defender` then waited forever on our ROM: it takes the disk controller with disk.resource GetUnit
+and reads a track itself, but trackdisk owned the DSKBLK vector (and its motor timer could stop the drive), so the
+game's dru_DiscBlock never ran. DSKBLK now goes through disk.resource to the controller's owner, and trackdisk holds
+the controller for every drive access (ARCHITECTURE, "Disk controller shared through disk.resource"). Both releases
+now reach the title picture and the readable "insert Defender2" requester, as on the real ROM.
+Still open (not needed by these games): the DF0:/DF1: change polls wait for the controller while another driver
+holds it, which is the intended 1.3-like behaviour but not probed on the real ROM.
 
 Workbench project launch (2026-11-17): opening a Fantavision movie failed twice. The default tool now starts with
 the stack of the icon that was opened (project, tool, or disk for DiskCopy; 4096 at least, Format exactly 4096), in the

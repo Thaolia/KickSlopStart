@@ -35,6 +35,8 @@ DRU_INDEX      EQU MN_SIZE+2*IS_SIZE
 DRU_SIZE       EQU MN_SIZE+3*IS_SIZE
 DR_LVO_GETUNIT EQU -18
 DR_LVO_GIVEUNIT EQU -24
+DR_FLAGS       EQU LIB_SIZE+4        ; struct DiscResource: dr_Flags
+DRB_ACTIVE     EQU 7                 ; a driver holds the controller
 CIA_LVO_ABLEICR EQU -18
 CIA_LVO_SETICR EQU -24
 TD_LVO_CAUSE   EQU -180              ; exec Cause
@@ -56,7 +58,7 @@ TDU_ABSENT     EQU 16                ; byte: != 0 = no disk (last state seen on 
                                      ; poll that finds a disk counts one insertion (counter 1 after a boot)
 TDU_REMINT     EQU 18                ; long: struct Interrupt of TD_REMOVE (0 = none)
 TDU_CHGLIST    EQU 22                ; struct List: TD_ADDCHANGEINT requests (linked through their own node)
-TDU_DRU        EQU 36                ; struct DiscResourceUnit: disk.resource ownership of the raw commands
+TDU_DRU        EQU 36                ; struct DiscResourceUnit: disk.resource ownership of the controller
 TDU_UNITSZ     EQU TDU_DRU+DRU_SIZE
 TDU_UNIT0      EQU LIB_SIZE          ; 34: unit 0 (the M6T proof checks io_Unit = base + 34)
 TDB_SEM        EQU TDU_UNIT0+NUMUNITS*TDU_UNITSZ   ; SignalSemaphore: one drive access at a time
@@ -65,6 +67,7 @@ TDB_DRES       EQU TDB_SEM+TD_SEMSIZE              ; disk.resource | 0
 TDB_CIAB       EQU TDB_DRES+4                      ; ciab.resource | 0 (FLG index interrupt of INDEXSYNC)
 TDB_IDXLEN     EQU TDB_CIAB+4                      ; word: DSKLEN value the index interrupt writes
 TDB_IDXCNT     EQU TDB_IDXLEN+2                    ; byte: index pulses still to see before starting the DMA
+TDB_HOLD       EQU TDB_IDXCNT+1                    ; byte: td_getunit nesting (controller held while > 0)
 TDBASE_SIZE    EQU TDB_IDXCNT+2
 
 ; TD_NO_UNITCHECK=1 (RED): Open skips the unit number validation -> unit 4 (invalid) wrongly opens ->
@@ -169,6 +172,7 @@ trackdisk_beginio:
         move.l  a0,d0
 .td_unit:
         move.l  d0,TD_CUNIT
+        bsr     td_getunit           ; the drives are touched only while trackdisk holds the controller
         clr.b   IO_ERROR(a2)
         moveq   #0,d0                ; dispatch on the low byte; bit 15 = ETD variant (raw-changeint §1)
         move.b  IO_COMMAND+1(a2),d0
@@ -322,6 +326,7 @@ trackdisk_beginio:
 .td_nomem:
         move.b  #TDERR_NoMem,IO_ERROR(a2)
 .td_restore:
+        bsr     td_giveunit
         lea     TDB_SEM(a4),a0
         jsr     LVO_RELEASESEMAPHORE(a6)
         cmp.b   #TD_ADDCHANGEINT,IO_COMMAND+1(a2)
@@ -385,8 +390,9 @@ trackdisk_initfunc:
         addq.l  #LH_TAIL,a0
         clr.l   (a0)
         move.l  a0,-LH_TAIL(a0)
-        lea     TDU_DRU(a1),a0       ; DiscResourceUnit: no block/sync interrupt (DSKBLK is trackdisk's own
-        moveq   #DRU_SIZE/2-1,d0     ; vector), index interrupt = start of an INDEXSYNC transfer
+        lea     TDU_DRU(a1),a0       ; DiscResourceUnit: block interrupt = end of a DMA (relayed by disk.resource
+        moveq   #DRU_SIZE/2-1,d0     ; while the unit holds the controller), index interrupt = start of an
+                                     ; INDEXSYNC transfer, no sync interrupt
 .ti_dru:
         clr.w   (a0)+
         dbra    d0,.ti_dru
@@ -396,6 +402,9 @@ trackdisk_initfunc:
         move.l  a0,TDU_DRU+DRU_INDEX+LN_NAME(a1)
         move.l  a2,TDU_DRU+DRU_INDEX+IS_DATA(a1)
         move.l  #td_index_int,TDU_DRU+DRU_INDEX+IS_CODE(a1)
+        move.b  #NT_INTERRUPT,TDU_DRU+DRU_DISCBLOCK+LN_TYPE(a1)
+        move.l  a0,TDU_DRU+DRU_DISCBLOCK+LN_NAME(a1)
+        move.l  #td_dskblk_int,TDU_DRU+DRU_DISCBLOCK+IS_CODE(a1)
         tst.w   d2
         seq     TDU_PRESENT(a1)      ; DF0: no identification register, always present
         beq.s   .ti_next
@@ -418,6 +427,7 @@ trackdisk_initfunc:
         jsr     LVO_OPENRESOURCE(a6)
         move.l  d0,TDB_CIAB(a2)
         clr.b   TDB_IDXCNT(a2)
+        clr.b   TDB_HOLD(a2)
         lea     TD_VBLINT,a1         ; VBlank server that turns off the idle motors
         clr.l   LN_SUCC(a1)
         clr.l   LN_PRED(a1)
@@ -429,14 +439,6 @@ trackdisk_initfunc:
         move.l  #td_motor_server,IS_CODE(a1)
         moveq   #INTB_VERTB,d0
         jsr     LVO_ADDINTSERVER(a6)
-        lea     TD_DSKINT,a1         ; DSKBLK vector (level 1): end of DMA by interrupt (td_dmawait)
-        move.b  #NT_INTERRUPT,LN_TYPE(a1)
-        lea     trackdisk_name(pc),a0
-        move.l  a0,LN_NAME(a1)
-        clr.l   IS_DATA(a1)
-        move.l  #td_dskblk_int,IS_CODE(a1)
-        moveq   #1,d0                ; INTB_DSKBLK
-        jsr     LVO_SETINTVECTOR(a6)
         movem.l (sp)+,d0/d2/a1-a3
         move.l  d0,a1
         lea     trackdisk_name(pc),a0
@@ -580,8 +582,9 @@ td_cache_unit:
 
 ; td_motor_server (VERTB server, a1 = device base): turns off each motor after TD_MOTORIDLE ticks without access (1.3's
 ; trackdisk has no such timer: its file system sends TD_MOTOR 0, raw-changeint §13; ours only does after a write-back).
-; Ignored during an access (TD_BUSY). Turn-off = selection with
-; the motor bit high (latch off) then deselection. -> d0 = 0 (Z: the chain continues).
+; Ignored during an access (TD_BUSY) and while any driver holds the controller through disk.resource (another
+; program's DMA would stop with its motor). Turn-off = selection with the motor bit high (latch off) then
+; deselection. -> d0 = 0 (Z: the chain continues).
 td_motor_server:
         move.l  a1,-(sp)
         tst.l   TD_DMATASK           ; DMA awaited by a task: delay counted down, at zero it is woken up
@@ -596,6 +599,12 @@ td_motor_server:
         move.l  (sp)+,a0
         tst.b   TD_BUSY
         bne.s   .ms_ret
+        move.l  TDB_DRES(a0),d0
+        beq.s   .ms_units
+        move.l  d0,a1
+        btst    #DRB_ACTIVE,DR_FLAGS(a1)
+        bne.s   .ms_ret
+.ms_units:
         lea     TDU_UNIT0(a0),a0
         moveq   #NUMUNITS-1,d1
 .ms_unit:
@@ -727,6 +736,7 @@ td_read_track:
         bsr     td_dmabuf             ; raw track buffer in chip RAM (DMA reads ONLY chip)
         beq     .rd_ret               ; no chip -> 0
         move.l  d0,a2                 ; a2 = buffer
+        bsr     td_getunit            ; the controller, through disk.resource (DSKBLK comes to its owner)
         bsr     td_position           ; motor, selection, seek, side (IRQs restored)
 .rd_dma:
         move.w  #INTF_DSKBLK,INTREQ   ; clear pending DSKBLK
@@ -750,10 +760,12 @@ td_read_track:
         bne.s   .rd_done
         bsr.s   .rd_stop             ; timeout -> 0
         moveq   #0,d0
-        bra.s   .rd_ret
+        bra.s   .rd_give
 .rd_done:
         bsr.s   .rd_stop
         move.l  a2,d0                ; d0 = buffer (success)
+.rd_give:
+        bsr     td_giveunit
 .rd_ret:
         movem.l (sp)+,d2/d3/d6/a2
         rts
@@ -818,8 +830,9 @@ td_dmawaitn:
         movem.l (sp)+,d0-d2/a0-a1    ; (movem does not touch the CCR)
         rts
 
-; td_dskblk_int: DSKBLK vector (level 1, int1_dispatch, a6 = SysBase): end of disk DMA -> masked, acknowledged,
-; the waiting task is woken up.
+; td_dskblk_int: dru_DiscBlock of every unit, called by disk.resource's DSKBLK relay (level 1, a6 = SysBase) while
+; trackdisk holds the controller: end of disk DMA -> masked, acknowledged, the waiting task is woken up. The DSKBLK
+; vector itself stays disk.resource's, so a program that takes the controller with GetUnit gets its own DMA end.
 td_dskblk_int:
         move.w  #INTF_DSKBLK,INTENA
         move.w  #INTF_DSKBLK,INTREQ
@@ -1223,13 +1236,17 @@ td_index_int:
 
 ; td_getunit(a6 = SysBase): the disk controller is taken through disk.resource for the current unit (GetUnit; if
 ; another driver holds it, waits for the reply of the DRU on a reply port built on the stack, signal SIGB_SINGLE).
+; Nests (TDB_HOLD): a track read inside a request that already holds the controller does not ask again.
 ; If the previous owner was another unit or driver, ADKCON's disk mode is reset (no WORDSYNC/MSBSYNC; MFM
 ; precompensation, 2 us cells). Clobbers d0/d1/a0/a1.
 td_getunit:
         movem.l a2-a3/a5,-(sp)
         move.l  TD_BASEP,a0
         move.l  TDB_DRES(a0),d0
-        beq.s   .gu_ret
+        beq     .gu_ret
+        addq.b  #1,TDB_HOLD(a0)
+        cmp.b   #1,TDB_HOLD(a0)
+        bne     .gu_ret              ; already held by this request
         move.l  d0,a5                ; a5 = disk.resource
         lea     -MP_SIZE(sp),sp
         move.l  sp,a3                ; a3 = reply port
@@ -1271,12 +1288,15 @@ td_getunit:
         movem.l (sp)+,a2-a3/a5
         rts
 
-; td_giveunit(a6 = SysBase): the disk controller is given back to disk.resource. Preserves everything.
+; td_giveunit(a6 = SysBase): the disk controller is given back to disk.resource when the outermost td_getunit ends.
+; Preserves everything.
 td_giveunit:
         movem.l d0-d1/a0-a1/a6,-(sp)
         move.l  TD_BASEP,a0
         move.l  TDB_DRES(a0),d0
         beq.s   .gv_ret
+        subq.b  #1,TDB_HOLD(a0)
+        bne.s   .gv_ret
         move.l  d0,a6
         jsr     DR_LVO_GIVEUNIT(a6)
 .gv_ret:
@@ -1890,6 +1910,7 @@ td_write_track:
         movem.l d2/d3/d6/a2,-(sp)
         move.l  d0,d6
         move.l  a0,a2
+        bsr     td_getunit
         bsr     td_position
         btst    #DSKB_PROT,CIAA_PRA_HW
         bne.s   .wt_rw
@@ -1926,6 +1947,7 @@ td_write_track:
         move.l  TD_CUNIT,a0
         move.w  #TD_MOTORIDLE,TDU_MCNT(a0)
         sf      TD_BUSY
+        bsr     td_giveunit
         move.l  d2,d0
         movem.l (sp)+,d2/d3/d6/a2
         rts

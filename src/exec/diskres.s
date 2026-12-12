@@ -241,8 +241,10 @@ dr_giveunit:
         rts
 
 ; Interrupt relay (a1 = resource): acknowledges then jumps to the corresponding interrupt of the current DRU, with
-; a1 = IS_DATA and a5 = IS_CODE, only while a driver holds the controller and has set an IS_CODE. (1.3 also relays
-; to the last owner after GiveUnit; not done here: that DRU may be gone, e.g. a stack DRU of a finished program.)
+; a1 = IS_DATA and a5 = IS_CODE, only while a driver holds the controller and has set an IS_CODE. The other registers
+; exec passed (a0 = custom chips, d1, a6) reach the handler unchanged (spec resources-v34 §2.3): a driver writes
+; DSKLEN/INTREQ through a0. (1.3 also relays to the last owner after GiveUnit; not done here: that DRU may be gone,
+; e.g. a stack DRU of a finished program.)
 dr_blkint:
         move.w  #INTF_DSKBLK,INTREQ
         moveq   #DRU_DISCBLOCK,d0
@@ -256,12 +258,12 @@ dr_idxint:
 dr_relay:
         btst    #DRB_ACTIVE,DR_FLAGS(a1)
         beq.s   .rl_r
-        move.l  DR_CURRENT(a1),a0
-        add.l   d0,a0
-        move.l  IS_CODE(a0),d1
+        move.l  DR_CURRENT(a1),a5
+        add.l   d0,a5                ; a5 = the DRU's Interrupt
+        move.l  IS_CODE(a5),d0
         beq.s   .rl_r
-        move.l  d1,a5
-        move.l  IS_DATA(a0),a1
+        move.l  IS_DATA(a5),a1
+        move.l  d0,a5
         jmp     (a5)                 ; the handler returns to our caller
 .rl_r:
         rts
