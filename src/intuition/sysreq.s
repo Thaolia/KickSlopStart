@@ -1,9 +1,10 @@
 ; src/intuition/sysreq.s - intuition.library: system requester (spec intuition-requesters-v34 §5).
-; BuildSysRequest opens at (0,0), on the screen of the given window (failing that the Workbench screen), a "System
-; Request" window (or one with that window's title) and puts up in it, via Request, a NOISYREQ requester over its whole
-; interior: background in pen 1, frame, body, positive gadget (bottom left, ID 1) and negative gadget (bottom right,
-; ID 0). All the memory is in a Remember list stored in Window->UserData; FreeSysRequest removes the requester, frees
-; it and closes the window. AutoRequest is built on top of it.
+; BuildSysRequest opens at (0,0), on the screen of the given window (failing that the Workbench screen), a window
+; with that window's title (none if it has none), or "System Request" without a window, and puts up in it, via
+; Request, a NOISYREQ requester over its whole interior: background in pen 1, frame, body, positive gadget (bottom
+; left, ID 1) and negative gadget (bottom right, ID 0). All the memory is in a Remember list stored in
+; Window->UserData; FreeSysRequest removes the requester, frees it and closes the window. AutoRequest is built on top
+; of it.
 ; Deviation: without a window or requester (memory), no DisplayAlert fallback: FALSE.
 ; IMPLEMENTATION track ("clean"): AutoDocs intuition AutoRequest / BuildSysRequest / FreeSysRequest + public
 ; structures + spec. NO ROM reading.
@@ -161,10 +162,7 @@ intuition_BuildSysRequest:
         move.l  d7,a1
         move.b  WD_DETAILPEN(a1),NW_DETAILPEN(a0)
         move.b  WD_BLOCKPEN(a1),NW_BLOCKPEN(a0)
-        tst.l   WD_TITLE(a1)
-        beq.s   .bs_scr
-        move.l  WD_TITLE(a1),NW_TITLE(a0)
-.bs_scr:
+        move.l  WD_TITLE(a1),NW_TITLE(a0) ; even NULL: no title then (spec §5.2 item 1)
         move.l  WD_WSCREEN(a1),a1
         move.l  a1,NW_SCREEN(a0)
         move.w  SC_FLAGS(a1),d0

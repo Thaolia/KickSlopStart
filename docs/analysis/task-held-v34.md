@@ -95,7 +95,12 @@ requester observed, then Cancel, then alert number read back from low memory and
 - Position **(0,0)** of the screen, outer size **320 × 72** (320 high-resolution pixels, 72 non-interlaced lines),
   measured on the emulator picture (±1 pixel). The CLI window behind changes its title bar look while the
   requester is up (consistent with the requester window being activated; activation itself not checked).
-- Body, in the requester's white area, Topaz 8, three lines, text pen blue on white (Workbench 1.3 palette):
+- Body, in the requester's white area, three lines, text pen blue on white (Workbench 1.3 palette). Not
+  contradicted by the 2026-12-12 probe of dos's "Please insert volume" requester (`intuition-requesters-v34.md`
+  §5.2.2), which adds: that requester's texts are pen 0 on BackPen 1 in **JAM2** with fill pen 1, i.e. pens 0/1 on
+  any screen rather than fixed colours (the same for this requester is likely, not read here **[D]**); the font is
+  the screen's, not a fixed one (topaz 9 on that probe disk; here Topaz 8, consistent with the 8-pixel shift of
+  line 2's leading space) **[O 2026-12-12]**:
 
 | Line | Exact text (between the quotes) | Left edge of the text (x) | Glyph rows (y) |
 |---|---|---|---|

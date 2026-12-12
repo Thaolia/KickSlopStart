@@ -2089,16 +2089,18 @@ vr_req:
 .vr_ncp:
         dbra    d0,.vr_ncl
         lea     VR_IT(sp),a0         ; body: three chained lines
+        moveq   #15,d0
         move.l  d4,a1
-        moveq   #4,d1
+        moveq   #5,d1
         bsr     vr_itext
         lea     VR_NAME(sp),a1
-        moveq   #14,d1
+        moveq   #15,d1
         bsr     vr_itext
         move.l  d5,a1
-        moveq   #24,d1
+        moveq   #25,d1
         bsr     vr_itext
         clr.l   VR_NEXTTEXT-VR_ITSIZE(a0)
+        moveq   #6,d0                ; gadget texts
         lea     vr_retry(pc),a1
         moveq   #3,d1
         bsr     vr_itext
@@ -2173,12 +2175,14 @@ dos_taskheld:
         moveq   #0,d0
         jsr     LVO_WAIT(a6)
         bra.s   .th_hold
-; vr_itext(a0 = IntuiText, a1 = text, d1.w = top) -> a0 = next IntuiText (chained): pen 2 on 1, JAM1.
+; vr_itext(a0 = IntuiText, a1 = text, d0.w = left, d1.w = top) -> a0 = next IntuiText (chained): pen 0 on 1, JAM2,
+; as 1.3 draws them (intuition-requesters-v34 §5.2.2): pens 0/1 stay readable in a program's own screen palette, where
+; pen 2 can match the pen 1 fill (issue #48).
 vr_itext:
-        move.b  #2,(a0)
+        clr.b   (a0)
         move.b  #1,1(a0)
-        clr.b   2(a0)
-        move.w  #6,4(a0)
+        move.b  #1,2(a0)             ; JAM2
+        move.w  d0,4(a0)
         move.w  d1,6(a0)
         clr.l   8(a0)
         move.l  a1,VR_ITEXT(a0)

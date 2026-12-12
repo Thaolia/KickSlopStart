@@ -228,7 +228,8 @@ relative to its width and height.
    - DetailPen/BlockPen: those of `win` (otherwise $FF/$FF);
    - IDCMPFlags = idcmp;
    - **Flags $00021047**: NOCAREREFRESH | ACTIVATE | SIMPLE_REFRESH | DEPTH | DRAG | SIZING;
-   - **Title** = `win->Title`, otherwise **`"System Request"`**;
+   - **Title** = `win->Title` when `win` is supplied, **even when that title is NULL** (the System Request window
+     then has no title text: blank drag bar, §5.2.2); **`"System Request"`** only when `win` is NULL [O 2026-12-12];
    - **Screen** = `win->WScreen`, and **Type** = `Screen->Flags & $0F` (otherwise WBENCHSCREEN);
    - **MinWidth 88, MinHeight 24, MaxWidth = W, MaxHeight = H**.
    OpenWindow. On failure ⇒ Alert fallback (§5.3).
@@ -319,6 +320,88 @@ below:
 - **DetailPen / BlockPen = those of `win`** (`Window.DetailPen` +$62, `BlockPen` +$63) when
   `win` is supplied; otherwise **$FF / $FF**, i.e. the screen's default pens.
 - Title, Screen and Type as in §5.2 item 1.
+
+### 5.2.2 dos requester IntuiTexts and pens (probe 2026-12-12)
+
+**Method.** Black-box runs of the real ROM under Amiberry (A500, cycle-exact, 512K chip + 512K slow). A scratch disk
+runs a probe that opens a **lores 3-plane custom screen** whose colour n is unique per pen (0 black, 1 white, 2 red,
+3 green, 4 blue, 5 yellow, 6 magenta, 7 cyan), a borderless backdrop window on it (DetailPen/BlockPen −1, i.e. the
+screen's 0/1, **Title NULL**), sets `pr_WindowPtr` to that window and calls `Lock("NoSuchVol:")`. dos then puts up
+its "Please insert volume" AutoRequest. Three variants: **a** (palette above), **s** (colour 2 = colour 1), **b**
+(`CloseWorkBench` tried first, custom screen brought to front, then `pr_WindowPtr = 0`). Evidence for each figure:
+(1) the emulator picture, read pixel by pixel and mapped back to pens; (2) the live `Requester`, `Gadget`,
+`IntuiText` and `Border` structures read from RAM through the debugger while the requester was up (public layouts
+only). No ROM code was read. The probe disk has no `devs/system-configuration`.
+
+**Text structures** (identical in variants a and b) [O]:
+
+| Element | Text | FrontPen | BackPen | DrawMode | LeftEdge, TopEdge | ITextFont |
+|---|---|---|---|---|---|---|
+| Body line 1 | `Please insert volume` | 0 | 1 | **JAM2** (1) | 15, 5 | NULL |
+| Body line 2 | the volume name, without the colon (`NoSuchVol`) | 0 | 1 | JAM2 | 15, 15 | NULL |
+| Body line 3 | `in any drive` | 0 | 1 | JAM2 | 15, 25 | NULL |
+| Positive gadget text | `Retry` | 0 | 1 | JAM2 | 6, 3 | NULL |
+| Negative gadget text | `Cancel` | 0 | 1 | JAM2 | 6, 3 | NULL |
+
+- The three body lines are one `IntuiText` chain (`ReqText` → NextText → NextText), relative to the requester.
+- Every text is **JAM2 with BackPen 1**. Because the requester fill (BackFill) is also pen 1, the text cells are
+  invisible as such on every picture; only the structure read shows JAM2.
+- The body is therefore **pen 0 on pen 1** whatever the screen's palette: on Workbench 1.3 colours, blue on white;
+  on the probe palette, black on white. If a screen's colour 0 equals its colour 1, the body and gadget texts
+  vanish on the real ROM too [D].
+
+**Pens of every element** (variant a, window coordinates in screen pixels; the window is at (0,0), 320 × 72) [O]:
+
+| Element | Pen(s) | Where |
+|---|---|---|
+| Requester fill (BackFill) | **1** | x 4-306, y 12-69 (variant a; requester 303 × 58 at (4,12)) |
+| Requester frame (ReqBorder, 9-point Frame r = 1) | **0**, JAM1 | lines y 13 and 68, double uprights x 5-6 and 304-305 |
+| Body text | **0** (on 1, JAM2) | glyph rows 17-23 / 27-33 / 37-44, first glyph at x 20 |
+| Gadget inner box (Frame r = 1) | **0**, JAM1 | Retry: lines y 51 and 63, uprights x 19-20 and 77-78 |
+| Gadget outer box (Frame r = −1) | **3**, JAM1 | Retry: lines y 49 and 65, uprights x 17-18 and 79-80 |
+| Gadget interior (requester fill) | 1 | |
+| Gadget text | **0** (on 1, JAM2) | Retry glyphs from x 24, rows 53-60 |
+| Window title-bar fill | 1 (= BlockPen) | y 0-10 |
+| Drag-bar pattern | 0 (= DetailPen) | active: two stripes (y 2-3 and 6-7); inactive (first frame after OpenWindow): dotted line |
+| Title-bar bottom line | 0 | y 11, full width |
+| Window left border | 1 outside (x 0-1), 0 inside (x 2-3) | |
+| Window bottom border | 0 (y 70), 1 (y 71) | |
+| Window right border | 1 outside (x 318-319), area x 307-317 filled 0 | |
+| Depth gadgets, sizing gadget imagery | 0, 1 and **2** | the only place pen 2 appears |
+| Window title text | **none** | caller's window had Title NULL, so no title (§5.2 item 1) |
+
+Gadget geometry (structure read): Retry LeftEdge 14, TopEdge −19, 62 × 15, Flags GRELBOTTOM, GadgetID 1; Cancel
+LeftEdge −85, TopEdge −19, 72 × 15, Flags GRELBOTTOM|GRELRIGHT, GadgetID 0. Each gadget has two Borders (pen 0 then
+pen 3, BackPen 0, JAM1, Count 9), the requester one (pen 0, JAM1, Count 9). All as §5.2.1 predicts.
+
+**Font** [O]: the texts have no ITextFont, so they use the window's font, which is the screen's (`Font = NULL` in
+the probe's NewScreen): **topaz 9** on these runs (text pitch 10 pixels: "Please insert volume", 20 characters,
+spans x 20-217; gadget height 15 = 9 + 6; gadget widths 62 / 72 = 10 × 5 / 10 × 6 + 12). With topaz 8 the same
+rules give 52 × 14 and 60 × 14 gadgets, observed on a topaz 8 screen in `dotc-boot-v34.md` §3 [O]. Lines are
+10 apart (TopEdge 5/15/25) with both fonts. Topaz 9 as the default for a boot without `system-configuration`
+agrees with `graphics-text-v34.md` §2 and `intuition-prefs-v34.md`.
+
+**Window** [O]: Flags as §5.2 item 1 (depth, drag, sizing gadgets, activated); DetailPen 0 / BlockPen 1, taken from
+the caller's window (which itself had −1/−1, i.e. the screen's 0/1). Borders L/T/R/B = 4/12/13/2 on the lores
+screen, 4/12/18/2 on the hires Workbench screen (wider right border for the sizing gadget), so the requester is
+303 × 58 (lores) or 298 × 58 (hires) inside the same 320 × 72 window.
+
+**Variant s** (colour 2 = colour 1) [O]: body text, Retry and Cancel all visible, pixel-identical to variant a in the
+requester; only the red parts of the depth and sizing gadgets turn white. No element of the dos requester itself
+uses pen 2.
+
+**Variant b** (`pr_WindowPtr = 0` while a custom screen is in front) [O]:
+- `CloseWorkBench` returned 0 (the boot CLI window was open on the Workbench screen), so the Workbench stayed open.
+- The requester window opens on the **Workbench screen** (hires 640 × 256), at (0,0), 320 × 72, titled
+  **`System Request`** (title text pen 0 on the pen-1 bar, the stripes start after it).
+- The **Workbench screen is brought to the front**: just before the Lock the probe's custom screen was in front;
+  from the first picture after it, the Workbench screen is in front and is first in IntuitionBase's screen list,
+  the custom screen second (consistent with §5.1 item 3).
+- Pens and text structures are those of variant a (fill 1, body/gadget text 0 on 1 JAM2, inner boxes 0, outer
+  boxes 3): on Workbench 1.3 colours, **blue text on white, blue inner boxes, orange outer boxes**.
+- After Cancel, the screen order was not followed further (the probe closes its own screen).
+
+**Other dos requesters** (write-protected, no disk present): not observed in this run.
 
 ### 5.3 Alert fallback
 
@@ -510,3 +593,5 @@ never ends.
 - [x] §5.2.1 (reviewed): borders described by their parameters (count, pens, mode, list of the
   9 points as a formula), gadgets and texts by their public fields. No instruction sequence
   copied.
+- [x] §5.2.2 (2026-12-12): pens and positions from emulator pictures and from public structures read in RAM
+  (Requester, Gadget, IntuiText, Border, Window, Screen). No ROM code read, no ROM address.

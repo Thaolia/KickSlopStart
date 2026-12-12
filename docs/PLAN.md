@@ -27,6 +27,15 @@ filled-polygon test, what remains is the five-plane render (a fifth of the time,
 68000 set-up per edge; AreaEnd's BltTemplate still waits for its last plane, 1.3's BltPattern does not. Not waiting for the last plane at the end of `br_blit`
 gave no measurable gain (tried, reverted).
 
+dos requester pens (2026-12-12, issue #48): Defender of the Crown points pr_WindowPtr at a window of its own screen,
+so dos's "Please insert volume" requester opens there, in the game's palette, where colour 2 equals colour 1; our
+texts were pen 2 and vanished. A black-box probe of the real ROM (intuition-requesters-v34 §5.2.2) showed every text
+of that requester in pen 0 on BackPen 1, JAM2; `vr_req` now does the same, and BuildSysRequest copies a NULL caller
+title instead of "System Request". Proven by `tests/reqpen_probe.sh` (fails on the old ROM, passes now). Open: on our
+ROM the game disk's own `LoadWb` leaves an empty Workbench screen without the disk icon the real ROM shows
+(`dotc-boot-v34.md`), so the game cannot be started from its real disk yet; a copy started from the CLI shows no
+prompt either. Separate defect, not investigated.
+
 Workbench project launch (2026-11-17): opening a Fantavision movie failed twice. The default tool now starts with
 the stack of the icon that was opened (project, tool, or disk for DiskCopy; 4096 at least, Format exactly 4096), in the
 project's directory, and argument 0 follows the 1.3 shape (workbench-task-v34 §7.9.1): the default tool as written,

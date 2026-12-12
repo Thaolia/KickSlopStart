@@ -927,7 +927,10 @@ differs.
   requester for a plain task, if pr_WindowPtr = -1, or for "NIL:". Compared with the real KS 1.3 (black-box
   probe, `type foo:x` then click on Cancel): same text, same buttons, same sequel ("Can't open foo:x", "type failed
   returncode 20"). Differences: position of the window; no prior FLUSH to the file-handler (nothing pending on our
-  side).
+  side). Every dos requester (`vr_req`) draws its texts as 1.3 does (intuition-requesters-v34 §5.2.2, issue #48):
+  pen 0 on BackPen 1, JAM2, body at (15, 5/15/25) and Retry/Cancel at (6, 3), so they stay readable in the palette
+  of a program's own screen when pr_WindowPtr points at one of its windows (Defender of the Crown); probe
+  `tests/reqpen_probe.sh` (variants a/s/b, `tests/reqpen_check.py`).
   (5) **Redirections only before the arguments** (shell.s, `sh_build_args`, spec §4.2): after the first
   argument (or quote), ">" and "<" are ordinary characters. Compared with the real 1.3: `echo "A" >ram:x`
   -> "Invalid argument to ECHO" on both sides. No ">>" in 1.3 (`>>x` = ">" to a name starting with
@@ -2029,8 +2032,8 @@ differs.
   ends it (REQCLEAR every time). screens.s: without NOISYREQ, RAWKEY / MOUSEBUTTONS / MOUSEMOVE / INTUITICKS /
   MENUPICK are swallowed (`wn_post`) and the menus do not open; closing is refused; the layers of the
   requesters follow MoveWindow and depth changes; CloseWindow removes the remaining requesters.
-  sysreq.s: **BuildSysRequest** (-360: "System Request" window + NOISYREQ requester, memory in a Remember list
-  in Window->UserData), **FreeSysRequest** (-372), **AutoRequest** built on top (ScreenToFront of its screen).
+  sysreq.s: **BuildSysRequest** (-360: window with the caller window's title, none if that title is NULL, or
+  "System Request" without a window, + NOISYREQ requester, memory in a Remember list in Window->UserData), **FreeSysRequest** (-372), **AutoRequest** built on top (ScreenToFront of its screen).
   **ScreenToFront / ScreenToBack** (-252/-246): head / tail of the screen list, the front screen is displayed.
   Probe: Request ×2, EndRequest not at the head, ENDGADGET, AutoRequest (Amiga-V / Amiga-B, AvailMem identical before /
   after), screens: all conforming; DiskCopy displays its prompt and Cancel ends it. Differences: no DisplayAlert fallback
