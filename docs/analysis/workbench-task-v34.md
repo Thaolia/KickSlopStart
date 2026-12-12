@@ -24,10 +24,15 @@
    LoadWB's `FindResident("workbench.task")` finds it. [O]
 2. ROMTag+26..+49 = **three 8-byte entry points** (selectors 0, 1, 2) that converge on
    the same `main(selector)`. Each entry begins with 4 bytes of "padding" that do
-   nothing and can serve as a **segment link = fake BPTR**; selector 2 is LoadWB's. [O]
+   nothing and can serve as a **segment link = fake BPTR**; selector 2 is LoadWB 1.3.3's,
+   **selector 0 is LoadWb 1.2's** (selector 1 = LoadWb 1.2 `-debug`, [D]). [O]
 3. Entry via CreateProc: PC = `BADDR(seglist)+4`, **D0 = 0** (exec AddTask starts a task with
-   all data/address registers at 0). The effective selector is 2 **only if D0 = 0
-   on entry** (see §1.3). [O]
+   all data/address registers at 0). LoadWB 1.3.3 passes `(tag+42)>>2` (PC tag+44, selector 2),
+   LoadWb 1.2 passes `(tag+26)>>2` (PC tag+28, selector 0). The effective selector is the
+   entry's **only if D0 = 0 on entry** (see §1.3, §1.5). [O]
+3b. **Only selector 2 reads a startup message.** With LoadWb 1.2 (selector 0) nothing is posted
+   to the new process and the Workbench goes straight from its renaming to OpenLibrary: it
+   must **not** wait on `pr_MsgPort` (§1.5). [O]
 4. At the very beginning, **before any library is opened**: allocation of a global block of **$4F2
    bytes MEMF_CHIP|MEMF_CLEAR**, `pr_CLI := BPTR(block)` (fake CLI), **`ln_Name := "Workbench"`**,
    `SetTaskPri(self, 1)`, then (selector 2) `WaitPort/GetMsg` of LoadWB's message, read of 2
@@ -80,9 +85,9 @@ would follow.
 
 | Entry | Selector | Who |
 |---|---|---|
-| ROMTag+26 = rt_Init | 0 | InitResident (not used in practice) |
-| ROMTag+34 | 1 | no one observed |
-| ROMTag+42 | **2** | **LoadWB (CreateProc)** |
+| ROMTag+26 = rt_Init | 0 | **LoadWb 1.2** (CreateProc, PC tag+28, §1.5); InitResident would also land here (not used) |
+| ROMTag+34 | 1 | LoadWb 1.2 `-debug` (PC tag+36) [D from the program, not run] |
+| ROMTag+42 | **2** | **LoadWB 1.3.3 (CreateProc)** |
 
 "Fake segment": at ROMTag+42 the **link long is 0** (end of the segment chain) and the entry
 point is at **ROMTag+46**. But, since the original tag is aligned on 4, ROMTag+42 is **not
@@ -103,12 +108,106 @@ aligned on 4** (≡ 2 mod 4); see §1.3.
 - **Requirement for a reimplementation**: a C process started by CreateProc must enter with
   **D0 = 0** (and assume nothing else about the registers); otherwise, selector 3 ⇒ the Workbench does not
   read LoadWB's message and **LoadWB stays blocked** in WaitPort. [D]
+- The same holds for the two other entries: LoadWb 1.2 enters at tag+28 (selector 0) or, with
+  `-debug`, at tag+36 (selector 1); see §1.5.
 
 ### 1.4 InitCode or LoadWB? [O]
 
 `rt_Flags = 0` ⇒ not initialised by InitCode(RTF_COLDSTART) nor by any other pass. It is
 only started by LoadWB (FindResident + CreateProc). Selector 0 (rt_Init, call by
 InitResident) would run the Workbench in the caller's context: no caller exists.
+
+### 1.5 LoadWB 1.2 (selector 0) — probe 2026-12-12
+
+Sources: `c/loadwb` of the Defender of the Crown game disk 1 (Workbench 1.2 LoadWb, **2036 bytes**,
+11 hunks, a Lattice-style C program), read from a scratch copy of the image and disassembled (a disk program,
+not the ROM); then three runs of that disk on the real ROM under Amiberry (A500, cycle-exact, 512K chip +
+512K slow), one of them with no debugger attached. The disk's startup-sequence is only `LoadWb` then
+`endcli > nil:` (all other lines are comments).
+
+#### 1.5.1 What LoadWb 1.2 does (program behaviour, ABI) [O WB]
+
+1. C start-up: `OpenLibrary("dos.library", 30)` (failure: Alert `$00038007`, return code 100); CLI
+   arguments split on blanks; `Input()`/`Output()` fetched.
+2. `-debug` flag = 1 **only if there is exactly one argument and it is exactly `-debug`** (case-sensitive
+   byte comparison); any other command line gives 0 and is otherwise ignored.
+3. `FindResident("workbench.task")` (exec −96). If 0: prints `Cannot find resident tag for
+   workbench.task` (newline-terminated, through RawDoFmt and dos `Write(Output())`) and exits with
+   **return code 100**.
+4. `seglist = (tag + 26 + 8 × debug) >> 2`, arithmetic shift (low bits dropped). With the real tag
+   (address ≡ 0 mod 4): `BADDR(seglist)` = **tag+24** (tag+32 with `-debug`), so the process starts at
+   **PC = tag+28** (tag+36 with `-debug`), i.e. 2 bytes into the selector-0 (selector-1) entry, the same
+   way 1.3.3's `(tag+42)>>2` lands 2 bytes into the selector-2 entry (§1.3).
+5. `CreateProc(name = "workbench.task", pri = 1, seglist, stack = 5000)` (dos −138). If 0: prints
+   `Cannot start tool (error <IoErr>)` and exits with **return code 100**.
+6. Then it **returns 0 at once**. It sends **no message** to the new process, waits for nothing, and
+   does **not** call FindTask, does not touch `pr_ConsoleTask` or any other field of the new process,
+   has no Delay, opens neither icon.library nor intuition.library, and installs no SetFunction patch
+   (the 1.3.3 SetWindowTitles patch of §6.6 does not exist here). Libraries used: exec (FindTask(NULL)
+   for its own start-up, OpenLibrary, CloseLibrary, FindResident, RawDoFmt, Alert), dos (Write, Input,
+   Output, IoErr, CreateProc).
+
+General rule for a reimplementation that may place its tag anywhere: LoadWb 1.2 starts the process at
+`((tag+26) & ~3) + 4` (`((tag+34) & ~3) + 4` with `-debug`), LoadWB 1.3.3 at `((tag+42) & ~3) + 4`.
+For a tag ≡ 0 mod 4 these are tag+28 / tag+36 / tag+44; for a tag ≡ 2 mod 4 they would be tag+30 /
+tag+38 / tag+46. All three must be valid entry points giving selectors 0 / 1 / 2 with D0 = 0. [D from 4.]
+
+#### 1.5.2 What the real ROM does with it [O unless stated]
+
+Observed with hardware breakpoints on the three entry offsets (tag+28, tag+36, tag+44) and on exec's
+WaitPort / GetMsg (condition: argument = the new process's `pr_MsgPort`) and OpenLibrary (condition:
+caller = the new process), then by reading public structures:
+
+| Point | LoadWb 1.2 (this disk) | LoadWB 1.3.3 (Workbench 1.3.3 boot disk, same probe) |
+|---|---|---|
+| entry PC hit (tag-relative) | **tag+28** | tag+44 |
+| D0 / all D and A registers on entry | **0** / all 0 | 0 / (not dumped) |
+| task name at entry → after init | `workbench.task` → `Workbench` | same |
+| `ln_Pri` | 1 (CreateProc pri 1; the Workbench's own SetTaskPri(1) leaves it) | 1 |
+| stack | 5000 bytes (`tc_SPUpper − tc_SPLower`) | — |
+| `pr_SegList` segarray entry 3 | BPTR whose address is **tag+24** | (tag+40, §1.3) |
+| WaitPort / GetMsg on `pr_MsgPort` between entry and the first OpenLibrary | **none** | WaitPort then GetMsg, then OpenLibrary |
+| first calls after entry | OpenLibrary version 0 of dos, graphics, layers, intuition, mathffp, icon, in the §2.2 order | same order after the message |
+| fake CLI (`pr_CLI`), first $40 bytes | all 0: **`cli_CommandDir` = 0** | `cli_CommandDir` = BPTR to the copied path (§2.3) |
+| flag global (G+$47A, §2.2 point 7) | **0** (= the selector) | 0 (= msg+$18, no `-debug`) |
+| mode bit (globals byte +$23 bit 7) | clear | — |
+| `pr_ConsoleTask` | **non-zero**: at entry it equals the boot `CON` handler process's message port (inherited through CreateProc [D, §4.2]); still non-zero a minute later, after `endcli` removed that handler | **0** (cleared by LoadWB 1.3.3, §2.4) |
+| `pr_WindowPtr`, `pr_CIS`, `pr_COS` | 0 | — |
+| desktop | Workbench screen, backdrop window, one `Defender1` disk icon | `RAM DISK` and `Workbench1.3` icons |
+
+A later GetMsg on `pr_MsgPort`, after the six OpenLibrary calls, is the dos packet reply path of the
+Workbench's own dos calls, not a handshake [D].
+
+So the selector-0 path is the selector-2 path **minus the message step** (§2.2 point 6): no wait, no
+reply, `cli_CommandDir` left 0 (tools started from this Workbench get no command path from it), flag 0.
+Everything else seen (libraries, window, AlohaWorkbench-style registration, disk icons, 5 s tick) is the
+same. Selector 1 (`-debug`, not run) would differ only by the flag global = 1 and the mode bit [D, §2.2
+point 7, whose reader is still unknown].
+
+**Requirement for a reimplementation** [D]: the Workbench process must enter its main code with a
+selector it can tell apart, and must read (WaitPort/GetMsg/ReplyMsg) LoadWB's message **only for
+selector 2**. A Workbench that always waits on `pr_MsgPort` hangs forever with LoadWb 1.2 (nothing is
+ever posted; the CLI has already gone on to `endcli`).
+
+#### 1.5.3 Screen title and active window with LoadWb 1.2 [O]
+
+- In all four runs of 2026-12-12 (three with the debugger stopping the CPU at the Workbench entry, one with
+  **no debugger at all**, captures at 30/60/90 s), the screen title bar showed the screen's default title
+  **`Workbench Screen`**, and IntuitionBase `ActiveWindow` (+$34) was **0**: no window was active. The
+  backdrop window's Flags were $02000B40 (WINDOWACTIVE clear). The same probe on the 1.3.3 boot disk had
+  the backdrop active (Flags $02002B40) and its title shown.
+- One left click on the empty backdrop activates it, and the title becomes `Workbench release 1.2.  <n>
+  free memory` at once (the Workbench's 5 s tick title, §6.4, unpatched since LoadWb 1.2 installs nothing).
+- Cause [D]: launch order. LoadWb 1.2 returns right after CreateProc, so `endcli` can close the CLI
+  window while the Workbench is still loading its libraries (icon.library comes from disk, first opened
+  by the Workbench itself); when the backdrop then opens (without ACTIVATE, §6.8) no window is active and
+  none is left to hand activation to. LoadWB 1.3.3 opens icon.library itself before starting the
+  Workbench and has a `delay` option (Delay(150), §2.4), which leaves the backdrop time to open while the
+  CLI window is still there; CloseWindow's rule (§6.8) then activates it. The exact reason for the 1.3.3
+  order was not probed.
+- `dotc-boot-v34.md` §2 recorded `Workbench release 1.2.` already at 20 s with no input; that run was not
+  repeated here, so the outcome is **timing-dependent** [D]. A reimplementation must not tie activation
+  or the title to the selector: both follow from intuition's rules and the order of the two processes.
 
 ---
 
@@ -135,7 +234,8 @@ globals. [O]
    succeeds. [O]
 6. **If selector = 2**: `WaitPort(&pr_MsgPort)`, `GetMsg(&pr_MsgPort)`, read of
    `msg+$18` (→ "debug flag") and `msg+$14` (→ copied into the fake CLI's **`cli_CommandDir`**,
-   block+8), then **`ReplyMsg(msg)` immediately**.
+   block+8), then **`ReplyMsg(msg)` immediately**. **Any other selector skips this step
+   entirely** (no WaitPort, `cli_CommandDir` stays 0): checked with LoadWb 1.2, selector 0, §1.5.2.
 7. The "flag" (msg+$18 if selector 2, otherwise the selector itself) is stored in the globals
    (+$47A); if it is 1, a mode bit is set (globals byte +$23, bit 7). No reader
    of these two values was found [D] → effect of `-debug` unknown/inactive [S].
@@ -176,6 +276,9 @@ or the screen is opened. LoadWB then does `FindTask("Workbench")`, sets its `pr_
 (exit code 20 if absent) and intuition.library, and installs with **SetFunction** a replacement for
 intuition vector **−276 (SetWindowTitles)** (version text "1.3.3"; strings stored
 obfuscated) before closing intuition again. [O WB]
+
+LoadWb 1.2 has no such step: it returns as soon as CreateProc succeeds, before the Workbench has run at
+all, and leaves `pr_ConsoleTask` as inherited (§1.5).
 
 ### 2.5 What if an init fails? [O]
 
@@ -378,7 +481,12 @@ non-zero ⇒ give up (consistent with the "TRUE = give up" correction of step 3)
 | Test | Expected |
 |---|---|
 | FindResident("workbench.task") | the module's tag; rt_Flags 0, rt_Type 1, rt_Pri 0, rt_Version 34 |
-| LoadWB: seglist | `(tag+42) >> 2` ⇒ initial PC `tag+44`, D0 = 0 on entry |
+| LoadWB 1.3.3: seglist | `(tag+42) >> 2` ⇒ initial PC `tag+44`, D0 = 0 on entry, selector 2 |
+| LoadWb 1.2: seglist | `(tag+26) >> 2` ⇒ initial PC `tag+28` (`-debug`: `(tag+34)>>2`, PC `tag+36` [D]), D0 = 0, selector 0 (1) |
+| LoadWb 1.2: message | none; the Workbench never waits on `pr_MsgPort` before OpenLibrary("dos.library") |
+| LoadWb 1.2: process | name `workbench.task` → `Workbench`, pri 1, stack 5000, fake CLI `cli_CommandDir` = 0, flag G+$47A = 0, `pr_ConsoleTask` ≠ 0 (inherited, not cleared) |
+| LoadWb 1.2: exit | return code 0 right after CreateProc; 100 with `Cannot find resident tag for workbench.task` or `Cannot start tool (error <n>)` |
+| LoadWb 1.2 + `endcli` | Workbench screen with the disk icons; no active window and title `Workbench Screen` until a click (timing-dependent, §1.5.3) |
 | After the reply to LoadWB | `FindTask("Workbench")` ≠ 0, pri 1, `pr_CLI` ≠ 0 |
 | Public ports | 2 ports named `"Workbench"`, same pri 0; with an AddPort via Enqueue, FindPort returns the **first added = port A** [D] |
 | Screen | Workbench screen open, 1 full-width backdrop window below the title bar |
@@ -2141,7 +2249,7 @@ Time resolution: 200 ms intervals; all runs on vAmiga core 4.3.6, 2026-11-13.
 - [x] §1.2/§1.3 describe the **effect** of the 8 entry bytes (selector, OR on D0) and the resulting ABI
   constraint (D0 = 0 on entry to a C process), not their encoding: the implementation
   track does not have to reproduce them (its own workbench.task module can have any
-  form, as long as `(tag+42)>>2` gives a correct executable segment — for example placing its
+  form, as long as `(tag+42)>>2`, and for LoadWb 1.2 `(tag+26)>>2` and `(tag+34)>>2`, give correct executable segments — for example placing its
   ROMTag at an address ≡ 2 mod 4 is **not** required; it is enough that `BADDR((tag+42)>>2)+4` is a
   valid entry point).
 - [x] §9 (2026-11-04): measured by reading exec's public memory lists and by logging AllocMem/FreeMem
@@ -2162,6 +2270,11 @@ Time resolution: 200 ms intervals; all runs on vAmiga core 4.3.6, 2026-11-13.
 - [x] The disk items (LoadWB) are limited to the interface (message, seglist, SetFunction) already
   known to the implementation track.
 - [x] Reported correction of `boot-sequence.md` (strap does not launch workbench.task).
+- [x] §1.5 (2026-12-12): LoadWb 1.2 is a disk program; it is described by its calls, arguments,
+  strings and return codes only. The ROM side is black-box: hardware breakpoints at tag-relative entry
+  offsets and on exec entry points (their addresses are not given), registers, public Process/CLI/
+  IntuitionBase/Window fields and Workbench globals offsets already in §2.2, screenshots. No ROM address,
+  no instruction sequence of the ROM or of LoadWb.
 - [x] §6 (reviewed): only strings, offsets of globals/public structures
   (lib_Version +$14, lib_Revision +$16, ROM header +$0C/+$0E), library calls
   (RawDoFmt, DisplayBeep, SetWindowTitles, OpenLibrary/CloseLibrary, AvailMem, IoErr, SetFunction)

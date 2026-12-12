@@ -31,10 +31,14 @@ dos requester pens (2026-12-12, issue #48): Defender of the Crown points pr_Wind
 so dos's "Please insert volume" requester opens there, in the game's palette, where colour 2 equals colour 1; our
 texts were pen 2 and vanished. A black-box probe of the real ROM (intuition-requesters-v34 §5.2.2) showed every text
 of that requester in pen 0 on BackPen 1, JAM2; `vr_req` now does the same, and BuildSysRequest copies a NULL caller
-title instead of "System Request". Proven by `tests/reqpen_probe.sh` (fails on the old ROM, passes now). Open: on our
-ROM the game disk's own `LoadWb` leaves an empty Workbench screen without the disk icon the real ROM shows
-(`dotc-boot-v34.md`), so the game cannot be started from its real disk yet; a copy started from the CLI shows no
-prompt either. Separate defect, not investigated.
+title instead of "System Request". Proven by `tests/reqpen_probe.sh` (fails on the old ROM, passes now). The release of
+the game whose startup-sequence starts it from the CLI now shows the requester readable (black on grey, the real
+ROM's picture), where the old ROM reproduced the issue's screenshot.
+Follow-up (2026-12-12): the other release's disk runs Workbench 1.2's `LoadWb`, which starts workbench.task at
+ROMTag+28 without a startup message (workbench-task-v34 §1.5); our Workbench always waited for that message, so the
+screen stayed empty. The ROMTag now has the three 1.3 entries and only the LoadWB 1.3.3 one waits; the disk shows its
+Defender1 icon. Open: that release's `Defender` program then waits forever on our ROM (signal 31, after loading),
+from the Workbench and from the CLI alike; under investigation.
 
 Workbench project launch (2026-11-17): opening a Fantavision movie failed twice. The default tool now starts with
 the stack of the icon that was opened (project, tool, or disk for DiskCopy; 4096 at least, Format exactly 4096), in the

@@ -33,6 +33,11 @@ Times from the start of the emulator; after the user step, times from the double
 | +186 s | left Amiga + B (the keyboard shortcut for Cancel; not confirmed that the key was taken): 10 s later the same requester is shown |
 | ≈ +200 s | mouse click on `Cancel`: the requester's contents vanish at once (the window shows an empty black interior), and within 2 s the same requester is back, identical; still there at the last capture, +249 s |
 
+Note (2026-12-12, `workbench-task-v34.md` §1.5.3): four later runs of this disk, one with no debugger,
+showed the title bar as `Workbench Screen` with **no active window** until a click on the backdrop, after
+which `Workbench release 1.2.` and the free memory appeared. The title seen at 20 s above therefore
+depends on timing (whether `endcli` closes the CLI window before the backdrop opens) [D].
+
 After Cancel the game asks again straight away (it retries the access to `Defender2:`, so each Cancel brings the
 requester back) [D from the pictures]. No path into the game without disk 2 was found.
 

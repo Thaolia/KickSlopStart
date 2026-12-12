@@ -1,9 +1,10 @@
 ; src/dos/workbench.s - workbench.task resident: the process launched by c:LoadWB.
 ; Spec: docs/analysis/workbench-task-v34.md (clean-room reviewed). Contract with LoadWB:
 ;   - NT_TASK ROMTag without a class flag: present in ResModules (FindResident) but never initialised at boot;
-;   - LoadWB does CreateProc(..., seglist = BPTR(ROMTag+42), ...): the truncation yields a fake segment at ROMTag+40
-;     (link) and an entry point at ROMTag+44 (ROMTag aligned on 4);
-;   - the process must reply to LoadWB's message (28 bytes: +$14 = BPTR of the path, +$18 = -debug flag) as soon as
+;   - LoadWB 1.3.3 does CreateProc(..., seglist = BPTR(ROMTag+42), ...): the truncation yields a fake segment at
+;     ROMTag+40 (link) and an entry point at ROMTag+44 (ROMTag aligned on 4); LoadWb 1.2 passes BPTR(ROMTag+26)
+;     (entry ROMTag+28), or BPTR(ROMTag+34) with -debug (entry ROMTag+36), and posts no message (spec §1.5);
+;   - started by LoadWB 1.3.3, the process must reply to LoadWB's message (28 bytes: +$14 = BPTR of the path, +$18 = -debug flag) as soon as
 ;     it is initialised, otherwise LoadWB stays blocked; it is named "Workbench" (LoadWB finds it via FindTask) and
 ;     runs at priority 1.
 ; Desktop: Workbench screen, backdrop window (BACKDROP) with one icon per mounted volume of the DosList (spec
@@ -116,9 +117,19 @@ wb_romtag:
         dc.l    wb_taskname          ; RT_NAME
         dc.l    wb_idstring          ; RT_IDSTRING
         dc.l    wb_entry             ; RT_INIT
-        dcb.b   40-26,0              ; up to the fake segment
+; Entry points of the process (spec §1.5): LoadWb 1.2 starts it at ROMTag+28 (+36 with -debug), LoadWB 1.3.3 at
+; ROMTag+44; only the latter posts a startup message. ROMTag+24/+32/+40 are the links of the fake segments (not
+; followed at start-up).
+        dc.w    0                    ; ROMTag+26
+        moveq   #0,d7                ; ROMTag+28: LoadWb 1.2
+        bra.s   wb_start
+        dc.l    0                    ; ROMTag+32
+        moveq   #0,d7                ; ROMTag+36: LoadWb 1.2 -debug
+        bra.s   wb_start
         dc.l    0                    ; ROMTag+40: link of the fake segment (end of chain)
-wb_entry:                            ; ROMTag+44: entry point of the process created by LoadWB
+wb_entry:                            ; ROMTag+44: LoadWB 1.3.3, which waits for the reply to its message
+        moveq   #1,d7
+wb_start:                            ; d7 = 1: LoadWB's startup message to read and answer
         move.l  ($4).w,a6
         move.l  EB_THISTASK(a6),a4   ; a4 = this process
         lea     wb_procname(pc),a0
@@ -135,6 +146,8 @@ wb_entry:                            ; ROMTag+44: entry point of the process cre
         lsr.l   #2,d0
         move.l  d0,PR_CLI(a4)
 .we_nocli:
+        tst.w   d7
+        beq.s   .we_nomsg
         lea     PR_MSGPORT(a4),a0    ; LoadWB startup message
         jsr     LVO_WAITPORT(a6)
         lea     PR_MSGPORT(a4),a0
@@ -145,6 +158,7 @@ wb_entry:                            ; ROMTag+44: entry point of the process cre
         move.l  WB_MSGPATH(a1),CLI_COMMANDDIR(a3)
 .we_reply:
         jsr     LVO_REPLYMSG(a6)     ; immediate reply: LoadWB continues
+.we_nomsg:
         move.l  #WBS_SIZE,d0         ; desktop state
         move.l  #(MEMF_PUBLIC|MEMF_CLEAR),d1
         jsr     LVO_ALLOCMEM(a6)
