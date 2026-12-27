@@ -19,7 +19,7 @@ NAME="tdc$$"
 LOG="$ROOT/build/amiberry/sessions/$NAME/serial.log"
 "$A" wait-serial "$NAME" "TC EJECT" 240 || { "$A" stop "$NAME" >/dev/null; exit 1; }
 "$A" ipc "$NAME" EJECT_FLOPPY 0 >/dev/null
-"$A" wait-serial "$NAME" "TC END" 120; RC=$?
+"$A" wait-serial "$NAME" "TC END" 40; RC=$?
 tr -d '\r' < "$LOG" | grep '^TC ' > "$OUT/tdcode.txt"
 "$A" stop "$NAME" >/dev/null
 [ $RC = 0 ] || exit $RC
@@ -27,8 +27,10 @@ cat "$OUT/tdcode.txt"
 python3 -I - "$OUT/tdcode.txt" <<'PY'
 import sys
 got = {l.split()[1]: l.split()[2:] for l in open(sys.argv[1]) if len(l.split()) == 4}
-want = {"READ-BEYOND": "FC", "ETD-OLDCOUNT": "1D", "ETD-COUNT": "00", "READ-NODISK": "1D", "FORMAT-NODISK": "1D"}
+want = {"READ-BEYOND": "FC", "ETD-OLDCOUNT": "1D", "ETD-COUNT": "00", "CHGINT": "00", "READ-NODISK": "1D", "FORMAT-NODISK": "1D"}
 bad = ["%s: io_Error %s, expected %s" % (k, got.get(k, ["-"])[0], v) for k, v in want.items() if got.get(k, ["-"])[0] != v]
+if got.get("CHGINT", ["", "-"])[1] != "00000001":
+    bad.append("CHGINT: counter + %s, expected 00000001" % got.get("CHGINT", ["", "-"])[1])
 if got.get("FORMAT-NODISK", ["", "-"])[1] != "00000000":
     bad.append("FORMAT-NODISK: io_Actual %s, expected 00000000" % got.get("FORMAT-NODISK", ["", "-"])[1])
 print("\n".join(bad) if bad else "TDCODE OK")

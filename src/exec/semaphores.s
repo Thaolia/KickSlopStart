@@ -13,6 +13,7 @@
 
                 xdef    exec_InitSemaphore
                 xdef    exec_ObtainSemaphore
+                xdef    sem_obtain           ; trackdisk.s
                 xdef    exec_ReleaseSemaphore
                 xdef    exec_AttemptSemaphore
                 xdef    exec_ObtainSemaphoreList
@@ -50,36 +51,43 @@ exec_InitSemaphore:
 ; Wait). Unlike 1.3, which returns after its single Wait, the owner is checked after each wake-up: a SIGF_SEMAPHORE
 ; from elsewhere does not break in. Preserves every register.
 exec_ObtainSemaphore:
-        movem.l d0-d1/a0-a3,-(sp)
-        move.l  a0,a2
+        movem.l d0-d1/a0-a1,-(sp)
+        bsr.s   sem_obtain
+        movem.l (sp)+,d0-d1/a0-a1
+        rts
+; sem_obtain(sigSem a0, a6 = SysBase): ObtainSemaphore for a caller short of stack (trackdisk's BeginIO, issue #49):
+; 16 bytes on the stack above the Wait. Clobbers d0/d1/a0/a1.
+sem_obtain:
         jsr     LVO_FORBID(a6)
-        move.l  EB_THISTASK(a6),a3
-        addq.w  #1,SS_QUEUECOUNT(a2)
+        move.l  EB_THISTASK(a6),a1
+        addq.w  #1,SS_QUEUECOUNT(a0)
         beq.s   .ob_take             ; was free
-        cmp.l   SS_OWNER(a2),a3
+        cmp.l   SS_OWNER(a0),a1
         beq.s   .ob_nest
+        move.l  a0,-(sp)
         lea     -SR_SIZE(sp),sp      ; request on the stack, handed over by the Release that frees the semaphore
-        move.l  a3,SR_WAITER(sp)
+        move.l  a1,SR_WAITER(sp)
         moveq   #0,d0
         moveq   #SIGF_SEMAPHORE,d1
         jsr     LVO_SETSIGNAL(a6)    ; a SIGF_SEMAPHORE received earlier must not end the wait
-        lea     SS_WAITQUEUE(a2),a0
+        move.l  SR_SIZE(sp),a0
+        lea     SS_WAITQUEUE(a0),a0
         move.l  sp,a1
         jsr     LVO_ADDTAIL(a6)
 .ob_wait:
         moveq   #SIGF_SEMAPHORE,d0
         jsr     LVO_WAIT(a6)
-        cmp.l   SS_OWNER(a2),a3
+        move.l  SR_SIZE(sp),a0
+        move.l  EB_THISTASK(a6),a1
+        cmp.l   SS_OWNER(a0),a1
         bne.s   .ob_wait
-        lea     SR_SIZE(sp),sp
+        lea     SR_SIZE+4(sp),sp
         bra.s   .ob_nest
 .ob_take:
-        move.l  a3,SS_OWNER(a2)
+        move.l  a1,SS_OWNER(a0)
 .ob_nest:
-        addq.w  #1,SS_NESTCOUNT(a2)
-        jsr     LVO_PERMIT(a6)
-        movem.l (sp)+,d0-d1/a0-a3
-        rts
+        addq.w  #1,SS_NESTCOUNT(a0)
+        jmp     LVO_PERMIT(a6)
 
 ; ReleaseSemaphore(sigSem a0): no owner check. Nested level: counts only (no Forbid). Last level, under Forbid: no
 ; waiter -> free; otherwise hand-off to the head request (see the header). A free semaphore is the dead-end

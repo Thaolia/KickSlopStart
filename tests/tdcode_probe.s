@@ -5,7 +5,12 @@
 ;   CMD_READ at offset 901120 (beyond the disk)          -> io_Error $FC (-4);
 ;   ETD_READ of block 0 with iotd_Count = C - 1          -> 29 (counter newer than the request);
 ;   ETD_READ of block 0 with iotd_Count = C              -> 0, io_Actual 512;
-; then writes "TC EJECT", waits 10 s for the harness to eject the floppy, and does a CMD_READ of block 0
+; then installs a change interrupt (TD_ADDCHANGEINT) whose code sends an immediate command itself (TD_CHANGENUM with
+;   DoIO, allowed at interrupt level by raw-changeint §1 and §5.4), writes "TC EJECT", and waits 10 s for the harness
+;   to eject the floppy;
+;   CHGINT: that nested request                          -> 0, counter C + 1 (io_Actual - C = 1); the request that
+;   noticed the ejection must survive it (it runs on trackdisk's own stack);
+; and does a CMD_READ of block 0
 ;   -> 29 (no floppy), then a TD_FORMAT of track 0 -> 29, io_Actual 0 (the disk test comes first, trackdisk-write
 ;   §7). Ends with "TC END".
 ; Build: vasmm68k_mot -Fhunkexe -kick1hunks -o tdcode_probe tests/tdcode_probe.s
@@ -79,11 +84,40 @@ start:
         moveq   #0,d1
         moveq   #0,d2
         bsr     doio
+        lea     ioreq(pc),a0         ; two more requests on the open unit
+        lea     cireq(pc),a1
+        lea     nestreq(pc),a2
+        moveq   #IOTD_SIZE/4-1,d0
+.copy:  move.l  (a0),(a1)+
+        move.l  (a0)+,(a2)+
+        dbra    d0,.copy
+        lea     nestreq(pc),a1
+        st      31(a1)               ; io_Error: the interrupt has not run
+        lea     chgint(pc),a0
+        move.b  #2,8(a0)             ; NT_INTERRUPT
+        lea     chgcode(pc),a1
+        move.l  a1,18(a0)            ; is_Code
+        lea     cireq(pc),a1
+        move.w  #20,28(a1)           ; TD_ADDCHANGEINT: never replied while installed
+        move.l  a0,40(a1)
+        jsr     -462(a6)             ; SendIO
         lea     n_eject(pc),a0
         bsr     say
         move.l  dosbase(pc),a6
         move.l  #50*10,d1
         jsr     -198(a6)             ; Delay(10 s)
+        lea     ioreq(pc),a0
+        lea     nestreq(pc),a1
+        move.b  31(a1),31(a0)
+        move.l  32(a1),d0
+        sub.l   d7,d0
+        move.l  d0,32(a0)
+        lea     n_chgint(pc),a0
+        bsr     report
+        move.l  ($4).w,a6
+        lea     cireq(pc),a1
+        move.w  #21,28(a1)           ; TD_REMCHANGEINT
+        jsr     -456(a6)             ; DoIO
         moveq   #2,d0                ; CMD_READ without a floppy
         moveq   #0,d1
         move.l  #512,d2
@@ -104,6 +138,16 @@ bail:
         lea     n_fail(pc),a0
         bsr     say
         moveq   #20,d0
+        rts
+
+; the change interrupt (software interrupt level)
+chgcode:
+        move.l  a6,-(sp)
+        move.l  ($4).w,a6
+        lea     nestreq(pc),a1
+        move.w  #13,28(a1)           ; TD_CHANGENUM
+        jsr     -456(a6)             ; DoIO
+        move.l  (sp)+,a6
         rts
 
 ; doio(d0 = command, d1 = offset, d2 = length): DoIO on ioreq with buf as io_Data.
@@ -178,6 +222,9 @@ say:
 dosbase: dc.l    0
 port:    dcb.b   34,0
 ioreq:   dcb.b   IOTD_SIZE,0
+cireq:   dcb.b   IOTD_SIZE,0
+nestreq: dcb.b   IOTD_SIZE,0
+chgint:  dcb.b   22,0
 line:    dcb.b   48,0
 dosname: dc.b    "dos.library",0
 tdname:  dc.b    "trackdisk.device",0
@@ -185,6 +232,7 @@ n_chg:    dc.b   "CHANGENUM",0
 n_range:  dc.b   "READ-BEYOND",0
 n_etdold: dc.b   "ETD-OLDCOUNT",0
 n_etdok:  dc.b   "ETD-COUNT",0
+n_chgint: dc.b   "CHGINT",0
 n_absent: dc.b   "READ-NODISK",0
 n_fmt:    dc.b   "FORMAT-NODISK",0
 n_eject:  dc.b   "TC EJECT",10,0

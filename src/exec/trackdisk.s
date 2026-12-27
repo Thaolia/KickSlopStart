@@ -7,7 +7,8 @@
 ; (OpenDevice convention: io_Error != 0, io_Device = 0). io_Unit points to the unit's state in the device base
 ; (select line, motor, head position, change counter); io_Unit = 0 (internal callers that FindName the device
 ; instead of opening it) means DF0. Every BeginIO runs in the caller's task under the device semaphore: the drives
-; share one controller (select lines, step/side, the DMA channel), so one access at a time. The decoded-track
+; share one controller (select lines, step/side, the DMA channel), so one access at a time. It runs on a stack of the
+; device, not on the caller's: 1.3 hands the request to a unit task, so callers may have little stack left (issue #49). The decoded-track
 ; cache is shared by the units (key = unit << 8 | track).
 ;
 ; IMPLEMENTATION track ("clean"): AutoDocs trackdisk.device + exec + devices/trackdisk.i (public). NO ROM reading.
@@ -21,6 +22,7 @@
                 xdef    td_disk_present
                 xdef    td_lowmem
                 xref    exec_CopyMem
+                xref    sem_obtain           ; semaphores.s
 
 ; --- trackdisk constants (devices/trackdisk.i) + exec io errors (io.i) ---
 NUMUNITS       EQU 4                 ; DF0..DF3
@@ -62,13 +64,16 @@ TDU_DRU        EQU 36                ; struct DiscResourceUnit: disk.resource ow
 TDU_UNITSZ     EQU TDU_DRU+DRU_SIZE
 TDU_UNIT0      EQU LIB_SIZE          ; 34: unit 0 (the M6T proof checks io_Unit = base + 34)
 TDB_SEM        EQU TDU_UNIT0+NUMUNITS*TDU_UNITSZ   ; SignalSemaphore: one drive access at a time
+TD_SSNEST      EQU 14                              ; ss_NestCount
 TD_SSQUEUE     EQU 44                              ; struct SignalSemaphore: ss_QueueCount (-1 = free)
 TDB_DRES       EQU TDB_SEM+TD_SEMSIZE              ; disk.resource | 0
 TDB_CIAB       EQU TDB_DRES+4                      ; ciab.resource | 0 (FLG index interrupt of INDEXSYNC)
 TDB_IDXLEN     EQU TDB_CIAB+4                      ; word: DSKLEN value the index interrupt writes
 TDB_IDXCNT     EQU TDB_IDXLEN+2                    ; byte: index pulses still to see before starting the DMA
 TDB_HOLD       EQU TDB_IDXCNT+1                    ; byte: td_getunit nesting (controller held while > 0)
-TDBASE_SIZE    EQU TDB_IDXCNT+2
+TDB_STK        EQU TDB_IDXCNT+2                    ; stack of BeginIO, used by the owner of TDB_SEM only
+TDB_STKTOP     EQU TDB_STK+1024
+TDBASE_SIZE    EQU TDB_STKTOP
 
 ; TD_NO_UNITCHECK=1 (RED): Open skips the unit number validation -> unit 4 (invalid) wrongly opens ->
 ; the "unit 4 fails" proof breaks -> "M6T TRACKDISK OK" absent. Isolates the unit validation. Default 0.
@@ -88,7 +93,7 @@ trackdisk_name:
         dc.b    "trackdisk.device",0
         EVEN
 trackdisk_inittab:
-        dc.l    TDBASE_SIZE          ; dataSize (Library + units + semaphore)
+        dc.l    TDBASE_SIZE          ; dataSize (Library + units + semaphore + stack)
         dc.l    trackdisk_vectors    ; funcTable
         dc.l    trackdisk_datatab    ; dataTable (InitStruct)
         dc.l    trackdisk_initfunc   ; initFunc
@@ -159,13 +164,26 @@ trackdisk_null:
 ; (td_check_change). The motor stays on between reads (td_motor_server turns it off after 2 s of inactivity).
 ; DEBT: a partially decoded track is not cached but its unreadable sectors return STALE
 ; bytes (no error) — "no bad-sector handling" debt; no impact on a clean disk.
+;
+; Stack: once the semaphore is held, everything runs on TDB_STK. Eon's bootblock calls DoIO with 128 bytes left; the
+; caller's stack must also hold the 66-byte context of a task switch, so only two registers go there before
+; sem_obtain. The semaphore is released under Forbid: no other task may enter TDB_STK before we have left it. A
+; nested request stays on its caller's stack: a change interrupt, caused by a request, may send a command itself.
 trackdisk_beginio:
+        movem.l a1/a6,-(sp)
+        lea     TDB_SEM(a6),a0
+        move.l  ($4).w,a6            ; a6 = SysBase for the exec calls
+        jsr     sem_obtain
+        movem.l (sp)+,a0-a1          ; a0 = request, a1 = device base
+        move.l  sp,d0
+        cmp.w   #1,TDB_SEM+TD_SSNEST(a1)
+        bne.s   .td_nested
+        lea     TDB_STKTOP(a1),sp
+.td_nested:
+        move.l  d0,-(sp)
         movem.l d2-d7/a2-a5,-(sp)
-        move.l  a1,a2                ; a2 = ioreq
-        move.l  a6,a4                ; a4 = device base, a6 = SysBase for the exec calls
-        move.l  ($4).w,a6
-        lea     TDB_SEM(a4),a0
-        jsr     LVO_OBTAINSEMAPHORE(a6)
+        move.l  a0,a2                ; a2 = ioreq
+        move.l  a1,a4                ; a4 = device base
         move.l  IO_UNIT(a2),d0
         bne.s   .td_unit
         lea     TDU_UNIT0(a4),a0
@@ -327,6 +345,7 @@ trackdisk_beginio:
         move.b  #TDERR_NoMem,IO_ERROR(a2)
 .td_restore:
         bsr     td_giveunit
+        jsr     LVO_FORBID(a6)
         lea     TDB_SEM(a4),a0
         jsr     LVO_RELEASESEMAPHORE(a6)
         cmp.b   #TD_ADDCHANGEINT,IO_COMMAND+1(a2)
@@ -339,8 +358,12 @@ trackdisk_beginio:
         move.l  a2,a1                ; not quick -> ReplyMsg(ioreq)
         jsr     LVO_REPLYMSG(a6)
 .td_bdone:
-        move.l  a4,a6                ; restore a6 = device base
+        move.l  a4,a0
         movem.l (sp)+,d2-d7/a2-a5
+        move.l  (sp),sp              ; the caller's stack
+        move.l  a0,-(sp)
+        jsr     LVO_PERMIT(a6)       ; a task waiting for the drive or for the reply may run now
+        move.l  (sp)+,a6             ; restore a6 = device base
         rts
         even
 trackdisk_abortio:
