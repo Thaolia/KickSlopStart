@@ -84,6 +84,11 @@ now 20,512. The 4,384 bytes are the feeder's TCB (240), stack (4,096) and MemLis
 its state, port and timer request into one 248-byte block. The tables below are those of the `17da6ee`
 measurement, except the "Input handling tasks" row.
 
+**Update (2026-12-27): trackdisk's own stack (issue #49).** The device base grows by 1,024 bytes (`TDB_STK`), slow RAM
+when there is some: A/2, production ROM, Workbench title at the desktop **878,608** free against 879,632 just before
+the change, same disk and harness. 1.3 spends 512 bytes on the stack of each opened unit's task
+(trackdisk-raw-changeint-v34 §2.1). At most 281 bytes were seen in use.
+
 ## How this was measured
 
 - ROMs: production `make kick-prod` (`build/kick13-prod.rom`, md5 `bd5c11a3…`) for the free figures, and the

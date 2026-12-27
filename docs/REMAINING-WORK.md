@@ -616,6 +616,7 @@ Run on the real ROM by the analysis track on 2026-11-10 and 2026-11-11 (pages up
   - Cluedo reaches player selection (A10).
 - **Demos:**
   - Spaceballs, Desert Dream and Sanity-Arte run.
+  - Batman Rises and Eon (issue #49, 2026-12-27) play from disk 1; the change to disk 2 is not tested.
   - Andromeda "D.O.S.": fixed in `2a86dda`. The "AmigaDOS" frame shown during the demo is its own artwork.
 
 ### Partly documented

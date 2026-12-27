@@ -45,6 +45,16 @@ now reach the title picture and the readable "insert Defender2" requester, as on
 Still open (not needed by these games): the DF0:/DF1: change polls wait for the controller while another driver
 holds it, which is the intended 1.3-like behaviour but not probed on the real ROM.
 
+Batman Rises and Eon (2026-12-27, issue #49): two causes, each proven in the debugger on the old ROM before any fix.
+Batman Rises looks for its boot drive by the io_Unit of the request the strap passes in A1, which we left at 0: with
+that field written by hand, the demo loaded. Eon calls DoIO with 128 bytes of stack above data it reads afterwards;
+trackdisk used 230 bytes of it: with the four overwritten longs put back by hand, the demo loaded. The strap now opens
+trackdisk.device on a request with a reply port, in chip RAM, and trackdisk runs on its own stack (ARCHITECTURE, "What
+a bootblock receives, and trackdisk's own stack"). Both demos play their first parts from disk 1 with the production
+ROM under Amiberry and in vAmigaWeb (core 6.0.1), where the old ROM reproduces the issue's screenshot. Cost: 1,024
+bytes of slow RAM. Not tested: the change to disk 2, and real hardware. With the development ROM, the boot test
+clients raise "Not a DOS disk" on these two disks and get in the way: use the production ROM.
+
 Workbench project launch (2026-11-17): opening a Fantavision movie failed twice. The default tool now starts with
 the stack of the icon that was opened (project, tool, or disk for DiskCopy; 4096 at least, Format exactly 4096), in the
 project's directory, and argument 0 follows the 1.3 shape (workbench-task-v34 §7.9.1): the default tool as written,

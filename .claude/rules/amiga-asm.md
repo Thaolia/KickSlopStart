@@ -68,4 +68,8 @@ globs: ["src/**/*.s", "src/**/*.i", "tests/**/*.s"]
   the stale-flag hang showed only without cycle-exact (issue #47).
 - Bound a boot wait in frames (beam counter), never in poll iterations: their duration follows the bus timing.
 - Clear the low-RAM variables at coldstart: only FS-UAE starts with zeroed RAM.
+- Bootblocks get in A1 an *open* trackdisk request (io_Unit, reply port, chip RAM) and may call DoIO with about 128
+  bytes of stack: a device that works in the caller's task needs its own stack, taken at the first nesting level only
+  (a change interrupt may send a command from inside a request). Test with `tests/bootio_probe.sh` and
+  `tests/tdcode_probe.sh`.
 - Drawing calls preserve RastPort state (pens, draw mode) and the registers the 1.3 call leaves intact.
