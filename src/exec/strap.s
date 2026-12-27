@@ -4,8 +4,10 @@
 ;                           d0 != 0 if the bootblock was executed successfully, a0 = the entry point it returned
 ;                           (the dos init for a standard bootblock, a game's own entry for a custom loader).
 ;
-; Chain: FindName("trackdisk.device") -> CMD_READ(offset 0, len 1024 = sectors 0+1 = bootblock, IN track 0)
-; via BeginIO -30 (pattern proven by M6w) -> validates magic "DOS" + additive checksum -> JSR to the boot code at +12.
+; Chain: one chip RAM block (request, reply port, bootblock) -> OpenDevice("trackdisk.device", 0) -> DoIO CMD_READ
+; (offset 0, len 1024 = sectors 0+1 = bootblock) -> validates magic "DOS" + additive checksum -> JSR to the boot code
+; at +12 with A1 = the open request (uae-hd-boot-v34 §3). Bootblocks rely on that request: Batman Rises finds its
+; boot drive by comparing its io_Unit with the units it opens itself (issue #49).
 ;
 ; 1.3 bootability criterion (public, verified empirically on a formatted ADF): magic "DOS" AND one's-complement
 ; checksum (sum with END-AROUND carry of the 256 longs == $FFFFFFFF). A formatted, non-installed ADF has
@@ -32,12 +34,14 @@ IO_ACTUAL      EQU 32               ; bytes actually transferred
 IO_LENGTH      EQU 36               ; bytes requested
 IO_DATA        EQU 40               ; APTR destination buffer
 IO_OFFSET      EQU 44               ; byte offset on the disk
-TD_LVO_BEGINIO EQU -30              ; standard device BeginIO vector
 BB_SIZE        EQU 1024             ; bootblock = 2 sectors of 512 bytes
 AN_BOOTERROR   EQU $30000001        ; the bootblock returned D0 != 0
 KSS_RESIDENT   EQU $4B53534B        ; our soft-kick disk's bootblock: the image already runs (src/softkick)
 BB_ENTRY       EQU 12               ; offset of the boot code in the bootblock (after magic/checksum/rootptr)
 IOREQ_SIZE     EQU 48               ; IOStdReq
+ST_PORT        EQU IOREQ_SIZE       ; the block: request, reply port (rounded up to a longword), bootblock
+ST_BOOT        EQU ST_PORT+MP_SIZE+2
+ST_SIZE        EQU ST_BOOT+BB_SIZE
 
 ; STRAP_FAKE_BOOTDEV=1 (RED inherited from M6r): simulates a successful boot up front -> neither insert-disk nor screen.
 ; Default 0.
@@ -56,36 +60,43 @@ strap_boot:
         rts
                 endc
         movem.l d7/a2/a3/a5,-(sp)    ; only returns d0/a0; the rest preserved (convention)
-        lea     EB_DEVICELIST(a6),a0
-        lea     strap_td_name(pc),a1
-        jsr     LVO_FINDNAME(a6)
-        tst.l   d0
-        beq     .nb_nofree           ; no trackdisk.device -> not bootable
-        move.l  d0,a2                ; a2 = trackdisk base
-        move.l  #IOREQ_SIZE+BB_SIZE,d0
-        move.l  #(MEMF_PUBLIC|MEMF_CLEAR),d1
+        move.l  #ST_SIZE,d0
+        move.l  #(MEMF_CHIP|MEMF_CLEAR),d1 ; chip, as on 1.3: a bootblock may hold a copper list or a picture
         jsr     LVO_ALLOCMEM(a6)
         tst.l   d0
         beq     .nb_nofree           ; no RAM -> not bootable
-        move.l  d0,a3                ; a3 = ioreq; bootblock buffer = a3 + IOREQ_SIZE
-        move.l  a2,IO_DEVICE(a3)
+        move.l  d0,a3                ; a3 = ioreq; port and bootblock buffer in the same block
+        lea     ST_PORT(a3),a2       ; a2 = reply port
+        move.b  #NT_MSGPORT,LN_TYPE(a2)
+        move.l  EB_THISTASK(a6),MP_SIGTASK(a2)
+        lea     MP_MSGLIST+LH_TAIL(a2),a0
+        move.l  a0,MP_MSGLIST(a2)
+        subq.l  #LH_TAIL,a0
+        move.l  a0,MP_MSGLIST+LH_TAILPRED(a2)
+        move.l  a2,MN_REPLYPORT(a3)
+        moveq   #-1,d0
+        jsr     LVO_ALLOCSIGNAL(a6)
+        move.b  d0,MP_SIGBIT(a2)
+        bmi     .nb_freemem
+        lea     strap_td_name(pc),a0
+        moveq   #0,d0
+        moveq   #0,d1
+        move.l  a3,a1
+        jsr     LVO_OPENDEVICE(a6)
+        tst.l   d0
+        bne     .nb_freesig          ; no trackdisk.device -> not bootable
         move.w  #CMD_READ,IO_COMMAND(a3)
         move.l  #BB_SIZE,IO_LENGTH(a3)
-        lea     IOREQ_SIZE(a3),a0
-        move.l  a0,IO_DATA(a3)
+        lea     ST_BOOT(a3),a2       ; a2 = bootblock
+        move.l  a2,IO_DATA(a3)
         clr.l   IO_OFFSET(a3)        ; bootblock = sectors 0+1 (offset 0, in track 0)
-        move.b  #IOF_QUICK,IO_FLAGS(a3)
-        move.l  a6,-(sp)             ; BeginIO via -30 (a6 = trackdisk, a1 = ioreq)
-        move.l  a2,a6
         move.l  a3,a1
-        jsr     TD_LVO_BEGINIO(a6)
-        move.l  (sp)+,a6             ; restore a6 = SysBase
-        tst.b   IO_ERROR(a3)
+        jsr     LVO_DOIO(a6)
+        tst.l   d0
         bne     .reject              ; read failed (no disk in DF0:) -> insert-disk
         cmp.l   #BB_SIZE,IO_ACTUAL(a3)
         bne     .reject
         ; --- validation: magic "DOS" + additive checksum ---
-        lea     IOREQ_SIZE(a3),a2    ; a2 = bootblock (trackdisk base no longer needed)
         move.l  (a2),d0
         and.l   #$FFFFFF00,d0
         cmp.l   #$444F5300,d0        ; "DOS" (flag byte ignored)
@@ -110,11 +121,15 @@ strap_boot:
                 endc
         ; --- valid bootblock -> execute the boot code at +BB_ENTRY ---
                 ifeq    STRAP_NO_EXEC
-        move.l  a3,-(sp)             ; protect the ioreq (any boot code may clobber a3)
+        move.l  IO_DEVICE(a3),-(sp)  ; what .free needs, whatever the boot code does to the request and a3
+        move.b  ST_PORT+MP_SIGBIT(a3),-(sp)
+        move.l  a3,-(sp)
         lea     BB_ENTRY(a2),a0
         move.l  a3,a1                ; A1 = reusable ioreq; A6 = SysBase (bootblock convention)
         jsr     (a0)                 ; D0 = bootblock return (0 = success), A0 = entry point to jump to
         move.l  (sp)+,a3
+        move.b  (sp)+,ST_PORT+MP_SIGBIT(a3)
+        move.l  (sp)+,IO_DEVICE(a3)
         move.l  ($4).w,a6            ; reload SysBase (the bootblock may have clobbered a6)
         tst.l   d0
         bne.s   .boot_failed         ; the boot code reported an error: Alert, then insert-disk
@@ -140,16 +155,27 @@ strap_boot:
         bsr.s   .free                ; disk present but not bootable -> free then insert-disk
         moveq   #0,d0
         bra.s   .ret
+.nb_freesig:
+        bsr.s   .freesig
+        bra.s   .nb_nofree
+.nb_freemem:
+        bsr.s   .freemem
 .nb_nofree:
-        moveq   #0,d0                ; nothing allocated -> nothing to free
+        moveq   #0,d0
 .ret:
         movem.l (sp)+,d7/a2/a3/a5
         rts
-.free:
+.free:                               ; a6 = SysBase on all paths that arrive here
         move.l  a3,a1
-        move.l  #IOREQ_SIZE+BB_SIZE,d0
-        jsr     LVO_FREEMEM(a6)      ; a6 = SysBase on all paths that arrive here
-        rts
+        jsr     LVO_CLOSEDEVICE(a6)
+.freesig:
+        moveq   #0,d0
+        move.b  ST_PORT+MP_SIGBIT(a3),d0
+        jsr     LVO_FREESIGNAL(a6)
+.freemem:
+        move.l  a3,a1
+        move.l  #ST_SIZE,d0
+        jmp     LVO_FREEMEM(a6)
 
 ; strap_romboot(a6 = SysBase): DF0: is not bootable -> once only, RomBoot() of romboot.library (BootPoint of the
 ; boards, spec uae-hd-boot-v34 §3 item 3). A BootPoint that starts dos does not return. Preserves d2-d7/a2-a6.
